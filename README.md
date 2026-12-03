@@ -29,24 +29,43 @@
 
 ## 工作原理
 
-```
-┌─ Android 手机 ───────────────────────────────────────────┐
-│ 极米记得 App ── 本机 gateway 127.0.0.1:8723（只读，HMAC）    │
-│        ▲ ① 签名请求 /v1/*，并校验响应签名                   │
-│ Mnemo Push App（或 Termux 脚本）                           │
-│        │ ② 写入本地队列（离线积累，恢复后补推）               │
-└────────┼─────────────────────────────────────────────────┘
-         │ ③ HTTPS 推送（PUSH_KEY 签名）：手机代理 → Cloudflare → nginx
-         ▼
-┌─ VPS ────────────────────────────────────────────────────┐
-│ mnemo_recv.py（127.0.0.1:20953，systemd 沙箱）            │
-│   写：校验 PUSH_KEY + 时间戳 + 防重放 → SQLite 去重入库   │
-│   读：校验 READ_KEY → 只读查询，响应签名                  │
-└────────▲─────────────────────────────────────────────────┘
-         │ ④ HTTPS 查询（READ_KEY 签名，校验响应签名）
-┌─ 电脑 ──┴────────────────────────────────────────────────┐
-│ mnemosyne-cloud MCP（Node，零依赖）→ Claude / 其它助手    │
-└──────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph Phone["📱 Android 手机"]
+        direction TB
+        App["极米记得 App"]
+        GW["本机 gateway<br/>127.0.0.1:8723<br/>只读 · HMAC 签名"]
+        Push["Mnemo Push App<br/>（或 Termux 脚本）"]
+        Queue[("本地队列<br/>离线积累 · 恢复后补推")]
+        App --> GW
+        GW -->|"① 签名请求 /v1/*<br/>并校验响应签名"| Push
+        Push -->|"② 写入"| Queue
+    end
+
+    subgraph VPS["🖥️ VPS"]
+        direction TB
+        Recv["mnemo_recv.py<br/>127.0.0.1:20953 · systemd 沙箱"]
+        DB[("SQLite<br/>去重入库")]
+        Recv <-->|"校验 PUSH_KEY / READ_KEY<br/>时间戳 · 防重放 · 响应签名"| DB
+    end
+
+    subgraph PC["💻 电脑"]
+        direction TB
+        MCP["mnemosyne-cloud MCP<br/>Node · 零依赖"]
+        AI["Claude / 其它助手"]
+        MCP --> AI
+    end
+
+    Queue -->|"③ HTTPS 推送（PUSH_KEY 签名）<br/>手机代理 → Cloudflare → nginx"| Recv
+    Queue ~~~ MCP
+    MCP -->|"④ HTTPS 查询（READ_KEY 签名）<br/>校验响应签名"| Recv
+
+    classDef phone fill:#e3f2fd,stroke:#42a5f5,color:#0d47a1
+    classDef vps fill:#fff3e0,stroke:#ffa726,color:#e65100
+    classDef pc fill:#e8f5e9,stroke:#66bb6a,color:#1b5e20
+    class App,GW,Push,Queue phone
+    class Recv,DB vps
+    class MCP,AI pc
 ```
 
 同步内容：转录（按 `sinceId` 增量）、会议、记忆、时间线卡片、待办（按最近 N 天窗口；首次拉取天数填 0 = 全部历史）。服务端按 `(device, sourceType, id)` 去重：换推送/只读密钥或通行证都不会产生重复；多台设备推到同一台 VPS 时，在 App 里填不同的「设备标识」即可互不覆盖（留空 = 不标识）。
